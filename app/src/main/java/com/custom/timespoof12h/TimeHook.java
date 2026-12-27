@@ -11,6 +11,7 @@ import android.provider.Settings;
 import android.widget.Toast;
 
 import java.lang.reflect.Method;
+import java.time.Instant;
 
 import io.github.libxposed.api.XposedModule;
 
@@ -20,6 +21,7 @@ public class TimeHook extends XposedModule {
     private static volatile boolean enabled = false;
     private static volatile boolean debugToast = false;
     private static volatile boolean hooked = false;
+    private static volatile boolean sysTimeHooked = false;
 
     private boolean isAutoTimeKey(String key) {
         return Settings.Global.AUTO_TIME.equals(key)
@@ -74,7 +76,7 @@ public class TimeHook extends XposedModule {
                 if (debugToast) {
                     final Context ctx = (Context) chain.getThisObject();
                     String msg = enabled
-                            ? "TimeSpoof12H: ON (" + (offsetMs / 60000L) + " min)"
+                            ? "TimeSpoof12H: ON (" + (offsetMs / 60000L) + "m, sys=" + sysTimeHooked + ")"
                             : "TimeSpoof12H: OFF";
                     new Handler(Looper.getMainLooper()).post(() ->
                             Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
@@ -83,7 +85,7 @@ public class TimeHook extends XposedModule {
                 return res;
             });
 
-            hookMethod(System.class, "currentTimeMillis", chain -> {
+            sysTimeHooked = hookMethod(System.class, "currentTimeMillis", chain -> {
                 long real = (long) chain.proceed();
                 return offsetMs != 0L ? real + offsetMs : real;
             });
@@ -97,17 +99,33 @@ public class TimeHook extends XposedModule {
                 long real = (long) chain.proceed();
                 return offsetMs != 0L ? real + (offsetMs * 1_000_000L) : real;
             });
+
+            // Hook java.time.Clock$SystemClock for modern Java/Kotlin time APIs
+            try {
+                Class<?> sysClock = Class.forName("java.time.Clock$SystemClock");
+                hookMethod(sysClock, "millis", chain -> {
+                    long real = (long) chain.proceed();
+                    return offsetMs != 0L ? real + offsetMs : real;
+                });
+                hookMethod(sysClock, "instant", chain -> {
+                    Instant real = (Instant) chain.proceed();
+                    return offsetMs != 0L ? real.plusMillis(offsetMs) : real;
+                });
+            } catch (Throwable ignored) {
+            }
         } catch (Throwable t) {
             log(android.util.Log.ERROR, "TimeSpoof12H", "Hook init failed", t);
         }
     }
 
-    private void hookMethod(Class<?> clazz, String name, Hooker hooker, Class<?>... paramTypes) {
+    private boolean hookMethod(Class<?> clazz, String name, Hooker hooker, Class<?>... paramTypes) {
         try {
             Method m = clazz.getDeclaredMethod(name, paramTypes);
             hook(m).intercept(hooker);
+            return true;
         } catch (Throwable t) {
             log(android.util.Log.WARN, "TimeSpoof12H", "Failed to hook " + clazz.getSimpleName() + "." + name, t);
+            return false;
         }
     }
 }
