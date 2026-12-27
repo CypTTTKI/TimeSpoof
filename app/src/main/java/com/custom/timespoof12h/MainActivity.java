@@ -1,10 +1,10 @@
 package com.custom.timespoof12h;
 
 import android.app.Activity;
-import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -14,11 +14,17 @@ import android.widget.Toast;
 
 import java.util.Calendar;
 
+import io.github.libxposed.service.XposedService;
+import io.github.libxposed.service.XposedServiceHelper;
+
 public class MainActivity extends Activity {
 
     private SharedPreferences prefs;
+    private TextView statusText;
+    private Switch enableSwitch;
+    private Switch toastSwitch;
+    private EditText pkgInput;
 
-    @SuppressWarnings("deprecation")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -27,27 +33,19 @@ public class MainActivity extends Activity {
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(48, 48, 48, 48);
 
-        TextView statusText = new TextView(this);
+        statusText = new TextView(this);
         statusText.setTextSize(15f);
+        statusText.setText("Connecting to LSPosed service...\n(Enable TimeSpoof 12H in LSPosed Manager if this stays stuck)");
         layout.addView(statusText);
 
-        try {
-            prefs = getSharedPreferences("prefs", Context.MODE_WORLD_READABLE);
-        } catch (SecurityException e) {
-            statusText.setText("Module not active in LSPosed yet.\n\n1. Open LSPosed Manager\n2. Enable TimeSpoof 12H and select target app\n3. Reopen this app");
-            setContentView(layout);
-            return;
-        }
-
-        Switch enableSwitch = new Switch(this);
+        enableSwitch = new Switch(this);
         enableSwitch.setText("Enable Time Spoof");
-        enableSwitch.setChecked(prefs.getBoolean("enabled", false));
         enableSwitch.setPadding(0, 24, 0, 24);
         layout.addView(enableSwitch);
 
-        Switch toastSwitch = new Switch(this);
+        toastSwitch = new Switch(this);
         toastSwitch.setText("Show Debug Toast on App Launch");
-        toastSwitch.setChecked(prefs.getBoolean("debug_toast", true));
+        toastSwitch.setChecked(true);
         toastSwitch.setPadding(0, 0, 0, 24);
         layout.addView(toastSwitch);
 
@@ -55,17 +53,47 @@ public class MainActivity extends Activity {
         timePicker.setIs24HourView(false);
         layout.addView(timePicker);
 
+        pkgInput = new EditText(this);
+        pkgInput.setHint("Target package name (e.g. com.example.app)");
+        pkgInput.setSingleLine(true);
+        layout.addView(pkgInput);
+
         Button saveBtn = new Button(this);
         saveBtn.setText("Save & Apply Time");
         layout.addView(saveBtn);
+
+        Button forceStopBtn = new Button(this);
+        forceStopBtn.setText("Force Stop Target App (Root)");
+        layout.addView(forceStopBtn);
 
         Button resetBtn = new Button(this);
         resetBtn.setText("Reset to Real Time");
         layout.addView(resetBtn);
 
-        updateStatus(statusText);
+        XposedServiceHelper.registerListener(new XposedServiceHelper.OnServiceListener() {
+            @Override
+            public void onServiceBind(XposedService service) {
+                prefs = service.getRemotePreferences("prefs");
+                runOnUiThread(() -> {
+                    enableSwitch.setChecked(prefs.getBoolean("enabled", false));
+                    toastSwitch.setChecked(prefs.getBoolean("debug_toast", true));
+                    pkgInput.setText(prefs.getString("target_pkg", ""));
+                    updateStatus();
+                });
+            }
+
+            @Override
+            public void onServiceDied(XposedService service) {
+                prefs = null;
+                runOnUiThread(() -> statusText.setText("LSPosed service disconnected."));
+            }
+        });
 
         saveBtn.setOnClickListener(v -> {
+            if (prefs == null) {
+                Toast.makeText(this, "LSPosed service not connected yet.", Toast.LENGTH_SHORT).show();
+                return;
+            }
             long now = System.currentTimeMillis();
             Calendar target = Calendar.getInstance();
             target.setTimeInMillis(now);
@@ -75,25 +103,53 @@ public class MainActivity extends Activity {
             target.set(Calendar.MILLISECOND, 0);
 
             long offsetMs = target.getTimeInMillis() - now;
+            String pkg = pkgInput.getText().toString().trim();
 
             prefs.edit()
                     .putBoolean("enabled", enableSwitch.isChecked())
                     .putBoolean("debug_toast", toastSwitch.isChecked())
                     .putLong("offset_ms", offsetMs)
+                    .putString("target_pkg", pkg)
                     .apply();
 
-            updateStatus(statusText);
-            Toast.makeText(this, "Saved. Force-stop target app to apply.", Toast.LENGTH_SHORT).show();
+            updateStatus();
+            Toast.makeText(this, "Saved. Tap Force Stop to apply.", Toast.LENGTH_SHORT).show();
+        });
+
+        forceStopBtn.setOnClickListener(v -> {
+            String pkg = pkgInput.getText().toString().trim();
+            if (pkg.isEmpty() || !pkg.matches("[a-zA-Z0-9._]+")) {
+                Toast.makeText(this, "Enter a valid package name first.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (prefs != null) {
+                prefs.edit().putString("target_pkg", pkg).apply();
+            }
+
+            new Thread(() -> {
+                try {
+                    Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", "am force-stop " + pkg});
+                    int code = p.waitFor();
+                    runOnUiThread(() -> Toast.makeText(
+                            this,
+                            code == 0 ? "Force-stopped " + pkg : "Failed (grant root access first)",
+                            Toast.LENGTH_SHORT
+                    ).show());
+                } catch (Exception e) {
+                    runOnUiThread(() -> Toast.makeText(this, "Root error: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+                }
+            }).start();
         });
 
         resetBtn.setOnClickListener(v -> {
+            if (prefs == null) return;
             enableSwitch.setChecked(false);
             prefs.edit()
                     .putBoolean("enabled", false)
                     .putLong("offset_ms", 0L)
                     .apply();
 
-            updateStatus(statusText);
+            updateStatus();
             Toast.makeText(this, "Reset to real time.", Toast.LENGTH_SHORT).show();
         });
 
@@ -102,9 +158,10 @@ public class MainActivity extends Activity {
         setContentView(scroll);
     }
 
-    private void updateStatus(TextView tv) {
+    private void updateStatus() {
+        if (prefs == null) return;
         boolean enabled = prefs.getBoolean("enabled", false);
         long offsetMin = prefs.getLong("offset_ms", 0L) / 60000L;
-        tv.setText("Status: " + (enabled ? "ACTIVE (" + offsetMin + " min offset)" : "DISABLED"));
+        statusText.setText("Status: " + (enabled ? "ACTIVE (" + offsetMin + " min offset)" : "DISABLED"));
     }
 }
