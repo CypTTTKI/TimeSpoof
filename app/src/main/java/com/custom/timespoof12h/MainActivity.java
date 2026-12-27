@@ -27,12 +27,14 @@ public class MainActivity extends Activity {
     private TextView statusText;
     private Switch enableSwitch;
     private Switch toastSwitch;
+    private Switch blockNetSwitch;
     private EditText pkgInput;
     private Button dateBtn;
 
     private int selectedYear;
     private int selectedMonth;
     private int selectedDay;
+    private boolean updatingSwitch = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -62,6 +64,11 @@ public class MainActivity extends Activity {
         toastSwitch.setChecked(true);
         toastSwitch.setPadding(0, 0, 0, 24);
         layout.addView(toastSwitch);
+
+        blockNetSwitch = new Switch(this);
+        blockNetSwitch.setText("Block Target App Internet (Root)");
+        blockNetSwitch.setPadding(0, 0, 0, 24);
+        layout.addView(blockNetSwitch);
 
         dateBtn = new Button(this);
         updateDateButton();
@@ -104,6 +111,9 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     enableSwitch.setChecked(prefs.getBoolean("enabled", false));
                     toastSwitch.setChecked(prefs.getBoolean("debug_toast", true));
+                    updatingSwitch = true;
+                    blockNetSwitch.setChecked(prefs.getBoolean("block_net", false));
+                    updatingSwitch = false;
                     String savedPkg = prefs.getString("target_pkg", DEFAULT_TARGET_PKG);
                     pkgInput.setText(savedPkg.isEmpty() ? DEFAULT_TARGET_PKG : savedPkg);
                     updateStatus();
@@ -115,6 +125,61 @@ public class MainActivity extends Activity {
                 prefs = null;
                 runOnUiThread(() -> statusText.setText("LSPosed service disconnected."));
             }
+        });
+
+        blockNetSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (updatingSwitch) return;
+            String pkg = pkgInput.getText().toString().trim();
+            if (pkg.isEmpty()) pkg = DEFAULT_TARGET_PKG;
+            if (!pkg.matches("[a-zA-Z0-9._]+")) {
+                Toast.makeText(this, "Enter a valid package name first.", Toast.LENGTH_SHORT).show();
+                updatingSwitch = true;
+                blockNetSwitch.setChecked(!isChecked);
+                updatingSwitch = false;
+                return;
+            }
+
+            final String targetPkg = pkg;
+            new Thread(() -> {
+                String cmd;
+                if (isChecked) {
+                    cmd = "UID=$(stat -c %u /data/data/" + targetPkg + ") && [ -n \"$UID\" ] && "
+                            + "(iptables -C OUTPUT -m owner --uid-owner $UID -j REJECT 2>/dev/null || iptables -I OUTPUT -m owner --uid-owner $UID -j REJECT) && "
+                            + "(ip6tables -C OUTPUT -m owner --uid-owner $UID -j REJECT 2>/dev/null || ip6tables -I OUTPUT -m owner --uid-owner $UID -j REJECT)";
+                } else {
+                    cmd = "UID=$(stat -c %u /data/data/" + targetPkg + ") && [ -n \"$UID\" ] && "
+                            + "while iptables -D OUTPUT -m owner --uid-owner $UID -j REJECT 2>/dev/null; do :; done; "
+                            + "while ip6tables -D OUTPUT -m owner --uid-owner $UID -j REJECT 2>/dev/null; do :; done; true";
+                }
+                try {
+                    Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+                    int code = p.waitFor();
+                    runOnUiThread(() -> {
+                        if (code == 0) {
+                            if (prefs != null) {
+                                prefs.edit().putBoolean("block_net", isChecked).apply();
+                            }
+                            Toast.makeText(
+                                    this,
+                                    isChecked ? "Internet BLOCKED for " + targetPkg : "Internet RESTORED for " + targetPkg,
+                                    Toast.LENGTH_SHORT
+                            ).show();
+                        } else {
+                            updatingSwitch = true;
+                            blockNetSwitch.setChecked(!isChecked);
+                            updatingSwitch = false;
+                            Toast.makeText(this, "Failed to update firewall (check root/package).", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> {
+                        updatingSwitch = true;
+                        blockNetSwitch.setChecked(!isChecked);
+                        updatingSwitch = false;
+                        Toast.makeText(this, "Root error: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                    });
+                }
+            }).start();
         });
 
         saveBtn.setOnClickListener(v -> {
