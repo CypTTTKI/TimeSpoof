@@ -3,6 +3,7 @@ package com.custom.timespoof12h;
 import android.app.Activity;
 import android.app.DatePickerDialog;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.os.Bundle;
 import android.widget.Button;
 import android.widget.EditText;
@@ -13,6 +14,8 @@ import android.widget.TextView;
 import android.widget.TimePicker;
 import android.widget.Toast;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.util.Calendar;
 import java.util.Locale;
 
@@ -141,19 +144,42 @@ public class MainActivity extends Activity {
 
             final String targetPkg = pkg;
             new Thread(() -> {
+                int uid = -1;
+                try {
+                    ApplicationInfo ai = getPackageManager().getApplicationInfo(targetPkg, 0);
+                    uid = ai.uid;
+                } catch (Exception ignored) {
+                }
+
+                String uidLookup = (uid > 0)
+                        ? "UID=" + uid
+                        : "UID=$(pm list packages -U " + targetPkg + " | grep -E \"^package:" + targetPkg + " \" | sed 's/.*uid://')";
+
                 String cmd;
                 if (isChecked) {
-                    cmd = "UID=$(stat -c %u /data/data/" + targetPkg + ") && [ -n \"$UID\" ] && "
-                            + "(iptables -C OUTPUT -m owner --uid-owner $UID -j REJECT 2>/dev/null || iptables -I OUTPUT -m owner --uid-owner $UID -j REJECT) && "
-                            + "(ip6tables -C OUTPUT -m owner --uid-owner $UID -j REJECT 2>/dev/null || ip6tables -I OUTPUT -m owner --uid-owner $UID -j REJECT)";
+                    cmd = uidLookup + " && [ -n \"$UID\" ] && "
+                            + "(iptables -w -C OUTPUT -m owner --uid-owner $UID -j REJECT 2>/dev/null || iptables -w -I OUTPUT -m owner --uid-owner $UID -j REJECT) && "
+                            + "(ip6tables -w -C OUTPUT -m owner --uid-owner $UID -j REJECT 2>/dev/null || ip6tables -w -I OUTPUT -m owner --uid-owner $UID -j REJECT || true)";
                 } else {
-                    cmd = "UID=$(stat -c %u /data/data/" + targetPkg + ") && [ -n \"$UID\" ] && "
-                            + "while iptables -D OUTPUT -m owner --uid-owner $UID -j REJECT 2>/dev/null; do :; done; "
-                            + "while ip6tables -D OUTPUT -m owner --uid-owner $UID -j REJECT 2>/dev/null; do :; done; true";
+                    cmd = uidLookup + " && [ -n \"$UID\" ] && "
+                            + "while iptables -w -D OUTPUT -m owner --uid-owner $UID -j REJECT 2>/dev/null; do :; done; "
+                            + "while ip6tables -w -D OUTPUT -m owner --uid-owner $UID -j REJECT 2>/dev/null; do :; done; true";
                 }
+
                 try {
-                    Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+                    ProcessBuilder pb = new ProcessBuilder("su", "-c", cmd);
+                    pb.redirectErrorStream(true);
+                    Process p = pb.start();
+                    StringBuilder out = new StringBuilder();
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                        String line;
+                        while ((line = br.readLine()) != null) {
+                            if (out.length() > 0) out.append(" ");
+                            out.append(line);
+                        }
+                    }
                     int code = p.waitFor();
+                    final String errMsg = out.toString().trim();
                     runOnUiThread(() -> {
                         if (code == 0) {
                             if (prefs != null) {
@@ -168,7 +194,8 @@ public class MainActivity extends Activity {
                             updatingSwitch = true;
                             blockNetSwitch.setChecked(!isChecked);
                             updatingSwitch = false;
-                            Toast.makeText(this, "Failed to update firewall (check root/package).", Toast.LENGTH_SHORT).show();
+                            String detail = errMsg.isEmpty() ? "exit " + code : errMsg;
+                            Toast.makeText(this, "Firewall error: " + detail, Toast.LENGTH_LONG).show();
                         }
                     });
                 } catch (Exception e) {
@@ -176,7 +203,7 @@ public class MainActivity extends Activity {
                         updatingSwitch = true;
                         blockNetSwitch.setChecked(!isChecked);
                         updatingSwitch = false;
-                        Toast.makeText(this, "Root error: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "Root error: " + e.getMessage(), Toast.LENGTH_LONG).show();
                     });
                 }
             }).start();
