@@ -1,6 +1,7 @@
 package com.custom.timespoof12h;
 
 import android.app.Activity;
+import android.app.DatePickerDialog;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.widget.Button;
@@ -13,21 +14,34 @@ import android.widget.TimePicker;
 import android.widget.Toast;
 
 import java.util.Calendar;
+import java.util.Locale;
 
 import io.github.libxposed.service.XposedService;
 import io.github.libxposed.service.XposedServiceHelper;
 
 public class MainActivity extends Activity {
 
+    private static final String DEFAULT_TARGET_PKG = "com.sharedreach.realpicture";
+
     private SharedPreferences prefs;
     private TextView statusText;
     private Switch enableSwitch;
     private Switch toastSwitch;
     private EditText pkgInput;
+    private Button dateBtn;
+
+    private int selectedYear;
+    private int selectedMonth;
+    private int selectedDay;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        Calendar today = Calendar.getInstance();
+        selectedYear = today.get(Calendar.YEAR);
+        selectedMonth = today.get(Calendar.MONTH);
+        selectedDay = today.get(Calendar.DAY_OF_MONTH);
 
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
@@ -49,17 +63,30 @@ public class MainActivity extends Activity {
         toastSwitch.setPadding(0, 0, 0, 24);
         layout.addView(toastSwitch);
 
+        dateBtn = new Button(this);
+        updateDateButton();
+        dateBtn.setOnClickListener(v -> {
+            new DatePickerDialog(this, (view, year, month, dayOfMonth) -> {
+                selectedYear = year;
+                selectedMonth = month;
+                selectedDay = dayOfMonth;
+                updateDateButton();
+            }, selectedYear, selectedMonth, selectedDay).show();
+        });
+        layout.addView(dateBtn);
+
         TimePicker timePicker = new TimePicker(this);
         timePicker.setIs24HourView(false);
         layout.addView(timePicker);
 
         pkgInput = new EditText(this);
-        pkgInput.setHint("Target package name (e.g. com.example.app)");
+        pkgInput.setHint("Target package name");
+        pkgInput.setText(DEFAULT_TARGET_PKG);
         pkgInput.setSingleLine(true);
         layout.addView(pkgInput);
 
         Button saveBtn = new Button(this);
-        saveBtn.setText("Save & Apply Time");
+        saveBtn.setText("Save & Apply Date/Time");
         layout.addView(saveBtn);
 
         Button forceStopBtn = new Button(this);
@@ -77,7 +104,8 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     enableSwitch.setChecked(prefs.getBoolean("enabled", false));
                     toastSwitch.setChecked(prefs.getBoolean("debug_toast", true));
-                    pkgInput.setText(prefs.getString("target_pkg", ""));
+                    String savedPkg = prefs.getString("target_pkg", DEFAULT_TARGET_PKG);
+                    pkgInput.setText(savedPkg.isEmpty() ? DEFAULT_TARGET_PKG : savedPkg);
                     updateStatus();
                 });
             }
@@ -96,14 +124,12 @@ public class MainActivity extends Activity {
             }
             long now = System.currentTimeMillis();
             Calendar target = Calendar.getInstance();
-            target.setTimeInMillis(now);
-            target.set(Calendar.HOUR_OF_DAY, timePicker.getHour());
-            target.set(Calendar.MINUTE, timePicker.getMinute());
-            target.set(Calendar.SECOND, 0);
+            target.set(selectedYear, selectedMonth, selectedDay, timePicker.getHour(), timePicker.getMinute(), 0);
             target.set(Calendar.MILLISECOND, 0);
 
             long offsetMs = target.getTimeInMillis() - now;
             String pkg = pkgInput.getText().toString().trim();
+            if (pkg.isEmpty()) pkg = DEFAULT_TARGET_PKG;
 
             prefs.edit()
                     .putBoolean("enabled", enableSwitch.isChecked())
@@ -118,7 +144,8 @@ public class MainActivity extends Activity {
 
         forceStopBtn.setOnClickListener(v -> {
             String pkg = pkgInput.getText().toString().trim();
-            if (pkg.isEmpty() || !pkg.matches("[a-zA-Z0-9._]+")) {
+            if (pkg.isEmpty()) pkg = DEFAULT_TARGET_PKG;
+            if (!pkg.matches("[a-zA-Z0-9._]+")) {
                 Toast.makeText(this, "Enter a valid package name first.", Toast.LENGTH_SHORT).show();
                 return;
             }
@@ -126,13 +153,14 @@ public class MainActivity extends Activity {
                 prefs.edit().putString("target_pkg", pkg).apply();
             }
 
+            final String targetPkg = pkg;
             new Thread(() -> {
                 try {
-                    Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", "am force-stop " + pkg});
+                    Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", "am force-stop " + targetPkg});
                     int code = p.waitFor();
                     runOnUiThread(() -> Toast.makeText(
                             this,
-                            code == 0 ? "Force-stopped " + pkg : "Failed (grant root access first)",
+                            code == 0 ? "Force-stopped " + targetPkg : "Failed (grant root access first)",
                             Toast.LENGTH_SHORT
                     ).show());
                 } catch (Exception e) {
@@ -143,6 +171,12 @@ public class MainActivity extends Activity {
 
         resetBtn.setOnClickListener(v -> {
             if (prefs == null) return;
+            Calendar now = Calendar.getInstance();
+            selectedYear = now.get(Calendar.YEAR);
+            selectedMonth = now.get(Calendar.MONTH);
+            selectedDay = now.get(Calendar.DAY_OF_MONTH);
+            updateDateButton();
+
             enableSwitch.setChecked(false);
             prefs.edit()
                     .putBoolean("enabled", false)
@@ -156,6 +190,11 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(layout);
         setContentView(scroll);
+    }
+
+    private void updateDateButton() {
+        String dateStr = String.format(Locale.US, "%04d-%02d-%02d", selectedYear, selectedMonth + 1, selectedDay);
+        dateBtn.setText("Date: " + dateStr + " (Tap to change)");
     }
 
     private void updateStatus() {
