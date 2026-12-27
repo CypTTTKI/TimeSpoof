@@ -21,7 +21,10 @@ public class TimeHook extends XposedModule {
     private static volatile boolean enabled = false;
     private static volatile boolean debugToast = false;
     private static volatile boolean hooked = false;
-    private static volatile boolean sysTimeHooked = false;
+    private static volatile boolean nativeHooked = false;
+
+    private native boolean nativeInit(long offsetMs);
+    private native void nativeSetOffset(long offsetMs);
 
     private boolean isAutoTimeKey(String key) {
         return Settings.Global.AUTO_TIME.equals(key)
@@ -38,6 +41,12 @@ public class TimeHook extends XposedModule {
             enabled = false;
             offsetMs = 0L;
         }
+        if (nativeHooked) {
+            try {
+                nativeSetOffset(offsetMs);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     @Override
@@ -47,6 +56,14 @@ public class TimeHook extends XposedModule {
         hooked = true;
 
         loadPrefs();
+
+        try {
+            System.loadLibrary("timespoof_native");
+            nativeHooked = nativeInit(offsetMs);
+        } catch (Throwable t) {
+            nativeHooked = false;
+            log(android.util.Log.WARN, "TimeSpoof12H", "Native hook init failed", t);
+        }
 
         try {
             Hooker intHook = chain -> {
@@ -76,7 +93,7 @@ public class TimeHook extends XposedModule {
                 if (debugToast) {
                     final Context ctx = (Context) chain.getThisObject();
                     String msg = enabled
-                            ? "TimeSpoof12H: ON (" + (offsetMs / 60000L) + "m, sys=" + sysTimeHooked + ")"
+                            ? "TimeSpoof12H: ON (" + (offsetMs / 60000L) + "m, native=" + nativeHooked + ")"
                             : "TimeSpoof12H: OFF";
                     new Handler(Looper.getMainLooper()).post(() ->
                             Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
@@ -85,31 +102,31 @@ public class TimeHook extends XposedModule {
                 return res;
             });
 
-            sysTimeHooked = hookMethod(System.class, "currentTimeMillis", chain -> {
+            // Fallback Java hooks only apply if native libc hook did not activate
+            hookMethod(System.class, "currentTimeMillis", chain -> {
                 long real = (long) chain.proceed();
-                return offsetMs != 0L ? real + offsetMs : real;
+                return (!nativeHooked && offsetMs != 0L) ? real + offsetMs : real;
             });
 
             hookMethod(SystemClock.class, "elapsedRealtime", chain -> {
                 long real = (long) chain.proceed();
-                return offsetMs != 0L ? real + offsetMs : real;
+                return (!nativeHooked && offsetMs != 0L) ? real + offsetMs : real;
             });
 
             hookMethod(SystemClock.class, "elapsedRealtimeNanos", chain -> {
                 long real = (long) chain.proceed();
-                return offsetMs != 0L ? real + (offsetMs * 1_000_000L) : real;
+                return (!nativeHooked && offsetMs != 0L) ? real + (offsetMs * 1_000_000L) : real;
             });
 
-            // Hook java.time.Clock$SystemClock for modern Java/Kotlin time APIs
             try {
                 Class<?> sysClock = Class.forName("java.time.Clock$SystemClock");
                 hookMethod(sysClock, "millis", chain -> {
                     long real = (long) chain.proceed();
-                    return offsetMs != 0L ? real + offsetMs : real;
+                    return (!nativeHooked && offsetMs != 0L) ? real + offsetMs : real;
                 });
                 hookMethod(sysClock, "instant", chain -> {
                     Instant real = (Instant) chain.proceed();
-                    return offsetMs != 0L ? real.plusMillis(offsetMs) : real;
+                    return (!nativeHooked && offsetMs != 0L) ? real.plusMillis(offsetMs) : real;
                 });
             } catch (Throwable ignored) {
             }
@@ -118,14 +135,12 @@ public class TimeHook extends XposedModule {
         }
     }
 
-    private boolean hookMethod(Class<?> clazz, String name, Hooker hooker, Class<?>... paramTypes) {
+    private void hookMethod(Class<?> clazz, String name, Hooker hooker, Class<?>... paramTypes) {
         try {
             Method m = clazz.getDeclaredMethod(name, paramTypes);
             hook(m).intercept(hooker);
-            return true;
         } catch (Throwable t) {
             log(android.util.Log.WARN, "TimeSpoof12H", "Failed to hook " + clazz.getSimpleName() + "." + name, t);
-            return false;
         }
     }
 }
