@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="module_desc">Spoofs 12-hour time and auto-time flags per app</string>
+</resources>
