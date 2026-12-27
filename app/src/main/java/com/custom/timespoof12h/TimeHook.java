@@ -48,16 +48,14 @@ public class TimeHook extends XposedModule {
 
         try {
             Hooker intHook = chain -> {
-                Object[] args = chain.getArgs();
-                if (args.length >= 2 && isAutoTimeKey((String) args[1])) {
+                if (isAutoTimeKey((String) chain.getArg(1))) {
                     return 1;
                 }
                 return chain.proceed();
             };
 
             Hooker stringHook = chain -> {
-                Object[] args = chain.getArgs();
-                if (args.length >= 2 && isAutoTimeKey((String) args[1])) {
+                if (isAutoTimeKey((String) chain.getArg(1))) {
                     return "1";
                 }
                 return chain.proceed();
