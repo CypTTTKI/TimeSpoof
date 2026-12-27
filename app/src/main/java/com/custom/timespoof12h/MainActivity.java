@@ -3,7 +3,6 @@ package com.custom.timespoof12h;
 import android.app.Activity;
 import android.app.DatePickerDialog;
 import android.content.SharedPreferences;
-import android.content.pm.ApplicationInfo;
 import android.os.Bundle;
 import android.widget.Button;
 import android.widget.EditText;
@@ -144,27 +143,9 @@ public class MainActivity extends Activity {
 
             final String targetPkg = pkg;
             new Thread(() -> {
-                int uid = -1;
-                try {
-                    ApplicationInfo ai = getPackageManager().getApplicationInfo(targetPkg, 0);
-                    uid = ai.uid;
-                } catch (Exception ignored) {
-                }
-
-                String uidLookup = (uid > 0)
-                        ? "UID=" + uid
-                        : "UID=$(pm list packages -U " + targetPkg + " | grep -E \"^package:" + targetPkg + " \" | sed 's/.*uid://')";
-
-                String cmd;
-                if (isChecked) {
-                    cmd = uidLookup + " && [ -n \"$UID\" ] && "
-                            + "(iptables -w -C OUTPUT -m owner --uid-owner $UID -j REJECT 2>/dev/null || iptables -w -I OUTPUT -m owner --uid-owner $UID -j REJECT) && "
-                            + "(ip6tables -w -C OUTPUT -m owner --uid-owner $UID -j REJECT 2>/dev/null || ip6tables -w -I OUTPUT -m owner --uid-owner $UID -j REJECT || true)";
-                } else {
-                    cmd = uidLookup + " && [ -n \"$UID\" ] && "
-                            + "while iptables -w -D OUTPUT -m owner --uid-owner $UID -j REJECT 2>/dev/null; do :; done; "
-                            + "while ip6tables -w -D OUTPUT -m owner --uid-owner $UID -j REJECT 2>/dev/null; do :; done; true";
-                }
+                String cmd = isChecked
+                        ? "cmd connectivity set-chain3-enabled true && cmd connectivity set-package-networking-enabled false " + targetPkg
+                        : "cmd connectivity set-package-networking-enabled true " + targetPkg;
 
                 try {
                     ProcessBuilder pb = new ProcessBuilder("su", "-c", cmd);
