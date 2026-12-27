@@ -1,0 +1,9 @@
+.github/workflows/build.yml
+settings.gradle
+build.gradle
+gradle.properties
+app/build.gradle
+app/src/main/AndroidManifest.xml
+app/src/main/assets/xposed_init
+app/src/main/java/com/custom/timespoof12h/MainActivity.java
+app/src/main/java/com/custom/timespoof12h/TimeHook.java
