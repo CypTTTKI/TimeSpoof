@@ -3,23 +3,23 @@ package com.custom.timespoof12h;
 import android.app.Application;
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.widget.Toast;
 
-import de.robv.android.xposed.IXposedHookLoadPackage;
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XSharedPreferences;
-import de.robv.android.xposed.XposedHelpers;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import java.lang.reflect.Method;
 
-public class TimeHook implements IXposedHookLoadPackage {
+import io.github.libxposed.api.XposedModule;
+
+public class TimeHook extends XposedModule {
 
     private static volatile long offsetMs = 0L;
     private static volatile boolean enabled = false;
     private static volatile boolean debugToast = false;
+    private static volatile boolean hooked = false;
 
     private boolean isAutoTimeKey(String key) {
         return Settings.Global.AUTO_TIME.equals(key)
@@ -27,91 +27,89 @@ public class TimeHook implements IXposedHookLoadPackage {
     }
 
     private void loadPrefs() {
-        XSharedPreferences prefs = new XSharedPreferences("com.custom.timespoof12h", "prefs");
-        prefs.reload();
-        enabled = prefs.getBoolean("enabled", false);
-        debugToast = prefs.getBoolean("debug_toast", false);
-        offsetMs = enabled ? prefs.getLong("offset_ms", 0L) : 0L;
+        try {
+            SharedPreferences prefs = getRemotePreferences("prefs");
+            enabled = prefs.getBoolean("enabled", false);
+            debugToast = prefs.getBoolean("debug_toast", false);
+            offsetMs = enabled ? prefs.getLong("offset_ms", 0L) : 0L;
+        } catch (Throwable ignored) {
+            enabled = false;
+            offsetMs = 0L;
+        }
     }
 
     @Override
-    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        if ("com.custom.timespoof12h".equals(lpparam.packageName)) return;
+    public void onPackageReady(PackageReadyParam param) {
+        if ("com.custom.timespoof12h".equals(param.getPackageName())) return;
+        if (hooked) return;
+        hooked = true;
 
         loadPrefs();
 
-        XC_MethodHook intHook = new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) {
-                if (isAutoTimeKey((String) param.args[1])) param.setResult(1);
-            }
-        };
+        try {
+            Hooker intHook = chain -> {
+                Object[] args = chain.getArgs();
+                if (args.length >= 2 && isAutoTimeKey((String) args[1])) {
+                    return 1;
+                }
+                return chain.proceed();
+            };
 
-        XC_MethodHook stringHook = new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) {
-                if (isAutoTimeKey((String) param.args[1])) param.setResult("1");
-            }
-        };
+            Hooker stringHook = chain -> {
+                Object[] args = chain.getArgs();
+                if (args.length >= 2 && isAutoTimeKey((String) args[1])) {
+                    return "1";
+                }
+                return chain.proceed();
+            };
 
-        XposedHelpers.findAndHookMethod(Settings.Global.class, "getInt",
-                ContentResolver.class, String.class, intHook);
-        XposedHelpers.findAndHookMethod(Settings.Global.class, "getInt",
-                ContentResolver.class, String.class, int.class, intHook);
-        XposedHelpers.findAndHookMethod(Settings.Global.class, "getString",
-                ContentResolver.class, String.class, stringHook);
-        XposedHelpers.findAndHookMethod(Settings.System.class, "getInt",
-                ContentResolver.class, String.class, intHook);
-        XposedHelpers.findAndHookMethod(Settings.System.class, "getInt",
-                ContentResolver.class, String.class, int.class, intHook);
-        XposedHelpers.findAndHookMethod(Settings.System.class, "getString",
-                ContentResolver.class, String.class, stringHook);
+            hookMethod(Settings.Global.class, "getInt", intHook, ContentResolver.class, String.class);
+            hookMethod(Settings.Global.class, "getInt", intHook, ContentResolver.class, String.class, int.class);
+            hookMethod(Settings.Global.class, "getString", stringHook, ContentResolver.class, String.class);
+            hookMethod(Settings.System.class, "getInt", intHook, ContentResolver.class, String.class);
+            hookMethod(Settings.System.class, "getInt", intHook, ContentResolver.class, String.class, int.class);
+            hookMethod(Settings.System.class, "getString", stringHook, ContentResolver.class, String.class);
 
-        XposedHelpers.findAndHookMethod(Application.class, "onCreate",
-                new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        loadPrefs();
-                        if (debugToast) {
-                            final Context ctx = (Context) param.thisObject;
-                            String msg = enabled
-                                    ? "TimeSpoof12H: ON (" + (offsetMs / 60000L) + " min)"
-                                    : "TimeSpoof12H: OFF";
-                            new Handler(Looper.getMainLooper()).post(() ->
-                                    Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
-                            );
-                        }
-                    }
-                });
+            hookMethod(Application.class, "onCreate", chain -> {
+                Object res = chain.proceed();
+                loadPrefs();
+                if (debugToast) {
+                    final Context ctx = (Context) chain.getThisObject();
+                    String msg = enabled
+                            ? "TimeSpoof12H: ON (" + (offsetMs / 60000L) + " min)"
+                            : "TimeSpoof12H: OFF";
+                    new Handler(Looper.getMainLooper()).post(() ->
+                            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                    );
+                }
+                return res;
+            });
 
-        XposedHelpers.findAndHookMethod(System.class, "currentTimeMillis",
-                new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (offsetMs != 0L) {
-                            param.setResult((long) param.getResult() + offsetMs);
-                        }
-                    }
-                });
+            hookMethod(System.class, "currentTimeMillis", chain -> {
+                long real = (long) chain.proceed();
+                return offsetMs != 0L ? real + offsetMs : real;
+            });
 
-        XposedHelpers.findAndHookMethod(SystemClock.class, "elapsedRealtime",
-                new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (offsetMs != 0L) {
-                            param.setResult((long) param.getResult() + offsetMs);
-                        }
-                    }
-                });
+            hookMethod(SystemClock.class, "elapsedRealtime", chain -> {
+                long real = (long) chain.proceed();
+                return offsetMs != 0L ? real + offsetMs : real;
+            });
 
-        XposedHelpers.findAndHookMethod(SystemClock.class, "elapsedRealtimeNanos",
-                new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (offsetMs != 0L) {
-                            param.setResult((long) param.getResult() + (offsetMs * 1_000_000L));
-                        }
-                    }
-                });
+            hookMethod(SystemClock.class, "elapsedRealtimeNanos", chain -> {
+                long real = (long) chain.proceed();
+                return offsetMs != 0L ? real + (offsetMs * 1_000_000L) : real;
+            });
+        } catch (Throwable t) {
+            log(android.util.Log.ERROR, "TimeSpoof12H", "Hook init failed", t);
+        }
+    }
+
+    private void hookMethod(Class<?> clazz, String name, Hooker hooker, Class<?>... paramTypes) {
+        try {
+            Method m = clazz.getDeclaredMethod(name, paramTypes);
+            hook(m).intercept(hooker);
+        } catch (Throwable t) {
+            log(android.util.Log.WARN, "TimeSpoof12H", "Failed to hook " + clazz.getSimpleName() + "." + name, t);
+        }
     }
 }
